@@ -69,6 +69,22 @@ pub struct Shown {
     pub named_via: String,
 }
 
+/// Whether a login that waits for the person's Allow, without a password,
+/// asks the server who the caller is (the full client under ask_always,
+/// the Companion's click only login). No when the server vouched already
+/// (the vouched name is the one shown), when this connection asked
+/// already, in a Get help session (the one-time password names the
+/// supporter) and when the API address is not HTTPS. The answer is only
+/// ever a [`NamedCaller`]: the login still waits for the click.
+pub fn may_name_before_allow(
+    vouched: bool,
+    asked_already: bool,
+    support_session: bool,
+    api_https: bool,
+) -> bool {
+    !vouched && !asked_already && !support_session && api_https
+}
+
 /// What the window shows: the vouched caller's name and picture when the
 /// server vouched (`vouched`), else a named caller's, else the caller's
 /// own. Only `vouched` makes the result vouched.
@@ -165,6 +181,32 @@ mod tests {
         };
         assert_eq!(own(Some(&blank)), today);
         assert_eq!(shown(None, Some(&olga(Via::Desktop)), String::new(), String::new()).named_via, "desktop");
+    }
+
+    #[test]
+    fn a_login_waiting_for_allow_asks_for_a_name_only_when_nothing_else_names_it() {
+        assert!(may_name_before_allow(false, false, false, true));
+        assert!(!may_name_before_allow(true, false, false, true), "vouched already");
+        assert!(!may_name_before_allow(false, true, false, true), "once per connection");
+        assert!(!may_name_before_allow(false, false, true, true), "Get help session");
+        assert!(!may_name_before_allow(false, false, false, false), "API address not HTTPS");
+    }
+
+    #[test]
+    fn the_name_of_a_caller_waiting_for_allow_is_shown_and_vouches_for_nothing() {
+        let waiting = shown(None, Some(&olga(Via::Console)), "x".to_owned(), String::new());
+        assert_eq!(waiting.name, "Olga Operator");
+        assert!(!waiting.vouched, "a name opens no way past Allow and changes no scam rule");
+    }
+
+    #[test]
+    fn a_silent_server_or_an_empty_name_leaves_the_prompt_as_it_was() {
+        let before = shown(None, None, "Laptop".to_owned(), "own.png".to_owned());
+        let blank = NamedCaller { name: "\t ".to_owned(), ..olga(Via::Desktop) };
+        let after = shown(None, Some(&blank), "Laptop".to_owned(), "own.png".to_owned());
+        assert_eq!(before, after);
+        assert_eq!(before.name, "Laptop");
+        assert!(before.named_via.is_empty() && !before.vouched);
     }
 
     #[test]

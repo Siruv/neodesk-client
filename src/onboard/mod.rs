@@ -1842,6 +1842,30 @@ pub async fn password_caller(
     password_caller::named_caller(&check).await
 }
 
+/// Who the caller of a login without a password is, when the person's
+/// Allow is the way in (the full client under ask_always, the Companion's
+/// click only login) and nobody else named it: asks the server as for a
+/// password login, the same route and checks. The name is shown, never
+/// trusted ([`named_caller::may_name_before_allow`]); the click is still
+/// needed. None keeps the window's words as before.
+pub async fn caller_before_allow(
+    check: &CallerCheck,
+    vouched: bool,
+    asked_already: bool,
+) -> Option<NamedCaller> {
+    if !named_caller::may_name_before_allow(
+        vouched,
+        asked_already,
+        in_support_session(),
+        password_caller::api_is_https(),
+    ) {
+        return None;
+    }
+    password_caller::named_caller(check)
+        .await
+        .filter(|named| !named.name.trim().is_empty())
+}
+
 /// Whether a login is let in by click only, whatever the approve mode
 /// option says: on the Companion outside a Get help session, installed or
 /// not. Its window shows no password, and a password left in the config of

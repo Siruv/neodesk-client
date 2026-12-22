@@ -3146,6 +3146,31 @@ impl Connection {
         .await;
     }
 
+    /// A caller the person is asked about (ask_always, click only): asks the
+    /// server once per connection who it is, for the Allow prompt. Like the
+    /// name of a password login it is no vouch and lets nobody in
+    /// (onboard/named_caller.rs).
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    async fn nd_name_caller_before_allow(&mut self, lr: &LoginRequest) {
+        let Some(check) = crate::onboard::caller_check_of(
+            self.stream.is_secured(),
+            &lr.password,
+            &lr.nd_caller_secret,
+            self.nd_relay_uuid.as_deref(),
+            should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username),
+        ) else {
+            return;
+        };
+        let asked_already = self.nd_named_asked;
+        self.nd_named_asked = true;
+        self.nd_named_caller = crate::onboard::caller_before_allow(
+            &check,
+            self.nd_caller.is_some(),
+            asked_already,
+        )
+        .await;
+    }
+
     /// Privacy mode and blocking the person's input (onboard/scam_guard.rs):
     /// off by default for a caller the server did not vouch for on a device
     /// no server manages, unless the device's option turns them on (the
@@ -4200,6 +4225,8 @@ impl Connection {
                             return keep_alive;
                         }
                     }
+                    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+                    self.nd_name_caller_before_allow(&lr).await;
                     self.try_start_cm(lr.my_id, lr.my_name, false);
                     if hbb_common::get_version_number(&lr.version)
                         >= hbb_common::get_version_number("1.2.0")
@@ -4234,6 +4261,8 @@ impl Connection {
                         return keep_alive;
                     }
                 }
+                #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+                self.nd_name_caller_before_allow(&lr).await;
                 self.try_start_cm(lr.my_id, lr.my_name, false);
                 if hbb_common::get_version_number(&lr.version)
                     >= hbb_common::get_version_number("1.2.0")
