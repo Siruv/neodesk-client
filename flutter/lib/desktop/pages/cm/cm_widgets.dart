@@ -156,7 +156,9 @@ CmCaller cmCaller(
     return CmCaller(
         name: name,
         line: tr(
-            namedVia == 'desktop' ? 'nd-cm-from-app' : 'nd-cm-from-console'));
+            namedVia == 'desktop' ? 'nd-cm-from-app' : 'nd-cm-from-console'),
+        // Before the click that name is still no vouch
+        warning: offersAllow ? tr('nd-cm-unknown-warning') : null);
   }
   final warning = offersAllow
       ? tr('nd-cm-unknown-warning')

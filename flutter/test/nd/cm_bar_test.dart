@@ -620,6 +620,20 @@ void main() {
     expect(cmConfirmedLine(of(''), vouched: false, named: false), isNull);
   });
 
+  test('a named caller still carries the warning on the Allow prompt', () {
+    useLanguage('en');
+    CmCaller of({required bool offersAllow}) => cmCaller(
+        name: 'Olga Operator',
+        peerId: 'neodesk-web-k2j4h8',
+        vouched: false,
+        namedVia: 'console',
+        quickSupport: false,
+        offersAllow: offersAllow);
+    expect(of(offersAllow: true).warning, translate('nd-cm-unknown-warning'));
+    expect(of(offersAllow: true).name, 'Olga Operator');
+    expect(of(offersAllow: false).warning, isNull);
+  });
+
   test('a named caller is no vouched caller (#673)', () {
     // What the connection manager sends for a named caller
     final sent = Client.fromJson(_olga.toJson());
