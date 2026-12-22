@@ -3151,13 +3151,18 @@ impl Connection {
     /// name of a password login it is no vouch and lets nobody in
     /// (onboard/named_caller.rs).
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-    async fn nd_name_caller_before_allow(&mut self, lr: &LoginRequest) {
+    async fn nd_name_caller_before_allow(
+        &mut self,
+        password: &[u8],
+        caller_secret: &str,
+        os_login_username: &str,
+    ) {
         let Some(check) = crate::onboard::caller_check_of(
             self.stream.is_secured(),
-            &lr.password,
-            &lr.nd_caller_secret,
+            password,
+            caller_secret,
             self.nd_relay_uuid.as_deref(),
-            should_use_terminal_os_login_scope(self.terminal, &lr.os_login.username),
+            should_use_terminal_os_login_scope(self.terminal, os_login_username),
         ) else {
             return;
         };
@@ -4226,7 +4231,12 @@ impl Connection {
                         }
                     }
                     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-                    self.nd_name_caller_before_allow(&lr).await;
+                    self.nd_name_caller_before_allow(
+                        &lr.password,
+                        &lr.nd_caller_secret,
+                        &lr.os_login.username,
+                    )
+                    .await;
                     self.try_start_cm(lr.my_id, lr.my_name, false);
                     if hbb_common::get_version_number(&lr.version)
                         >= hbb_common::get_version_number("1.2.0")
@@ -4262,7 +4272,12 @@ impl Connection {
                     }
                 }
                 #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
-                self.nd_name_caller_before_allow(&lr).await;
+                self.nd_name_caller_before_allow(
+                    &lr.password,
+                    &lr.nd_caller_secret,
+                    &lr.os_login.username,
+                )
+                .await;
                 self.try_start_cm(lr.my_id, lr.my_name, false);
                 if hbb_common::get_version_number(&lr.version)
                     >= hbb_common::get_version_number("1.2.0")
