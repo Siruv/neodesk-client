@@ -3119,7 +3119,15 @@ impl Connection {
     async fn nd_unattended_let_in(&mut self, check: &crate::onboard::CallerCheck) -> bool {
         if !self.nd_unattended_asked {
             self.nd_unattended_asked = true;
-            self.nd_unattended = crate::onboard::unattended_caller(check).await;
+            if let Some(decision) = crate::onboard::unattended_caller(check).await {
+                // The server answers once per relay session: this answer is
+                // the only one, so no other question is put for the name.
+                // A name the rule refused is shown on the Allow prompt and
+                // vouches for nothing (nd_caller stays None)
+                self.nd_named_asked = true;
+                self.nd_named_caller = decision.named;
+                self.nd_unattended = decision.result.ok();
+            }
             if let Some(unattended) = &self.nd_unattended {
                 self.nd_caller = Some(unattended.helper.clone());
             }

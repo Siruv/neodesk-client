@@ -1819,8 +1819,10 @@ pub fn click_may_let_in(vouched: bool) -> bool {
 
 /// The caller of a relayed login on the Companion that gets in without the
 /// person's Allow: the server vouched for it and the device's rule allows
-/// it now (A279, [`unattended`]). None keeps the Allow prompt.
-pub async fn unattended_caller(check: &CallerCheck) -> Option<Unattended> {
+/// it now (A279, [`unattended`]). None when the server was not asked; else
+/// the decision, which also carries the name of a caller the server
+/// vouched for and only the rule refused.
+pub async fn unattended_caller(check: &CallerCheck) -> Option<unattended::Decision> {
     unattended::unattended_caller(check).await
 }
 

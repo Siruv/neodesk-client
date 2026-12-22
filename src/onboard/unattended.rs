@@ -33,6 +33,7 @@ use super::{
     caller::{self, CallerCheck, Helper},
     http::{Answer, Http},
     link::Console,
+    named_caller::{NamedCaller, Via},
     companion_policy::{self, AccessPolicy, FullClientApproval},
 };
 
@@ -152,6 +153,18 @@ pub fn may_ask(login: &Login) -> bool {
         && login.relay_session.map_or(false, |s| !s.is_empty())
 }
 
+/// The decision of [`unattended_decision`]: the caller to let in without
+/// the person's Allow, or the reason it needs Allow, and the caller's name
+/// when the server vouched for it and only the device's rule refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decision {
+    pub result: Result<Unattended, &'static str>,
+    /// Never set for a caller let in, nor for a refusal of the server (no
+    /// helper to name): shown on the Allow prompt, never trusted
+    /// ([`super::named_caller`]).
+    pub named: Option<NamedCaller>,
+}
+
 /// The decision: the caller to let in without the person's Allow, or None
 /// for every login that keeps today's way (the connection manager with
 /// Allow). `answer` is the server's answer to the check, None when it was
@@ -162,38 +175,71 @@ pub fn unattended_may_let_in(
     policy: &Policy,
     now: i64,
 ) -> Result<Unattended, &'static str> {
+    unattended_decision(login, answer, policy, now).result
+}
+
+/// [`unattended_may_let_in`], and the name of the helper the server
+/// vouched for when the device's rule refuses it (ask_always, not enabled,
+/// outside the schedule, operator not allowed): the server answers once
+/// per relay session, so the Allow prompt names the caller from this
+/// answer instead of asking again.
+pub fn unattended_decision(
+    login: &Login,
+    answer: Option<&Answer>,
+    policy: &Policy,
+    now: i64,
+) -> Decision {
+    let refused = |reason| Decision { result: Err(reason), named: None };
     if !may_ask(login) {
-        return Err("not_asked");
+        return refused("not_asked");
     }
-    let answer = answer.ok_or("no_answer")?;
+    let Some(answer) = answer else {
+        return refused("no_answer");
+    };
     let session = login.relay_session.unwrap_or_default();
     let Some(helper) = caller::vouched(answer, login.device_id, session) else {
-        return Err(refusal_reason(answer));
+        return refused(refusal_reason(answer));
     };
     let username = text_of(&answer.body, "helper_username", USERNAME_MAX_CHARS);
     let via = match answer.body.get("via").and_then(Value::as_str) {
         Some("desktop") => "desktop",
         _ => "console",
     };
-    let org = policy.org.as_ref().ok_or("no_policy")?;
-    let access = policy.access.as_ref().ok_or("no_access_policy")?;
+    let Some(org) = policy.org.as_ref() else {
+        return refused("no_policy");
+    };
+    let Some(access) = policy.access.as_ref() else {
+        return refused("no_access_policy");
+    };
     if org.malformed || access.as_ref().map_or(false, |a| a.malformed) {
-        return Err("malformed_policy");
+        return refused("malformed_policy");
     }
-    companion_policy::unattended_rule(
+    if let Err(refusal) = companion_policy::unattended_rule(
         org.mode.as_deref(),
         &org.operators,
         access.as_ref(),
         &username,
         now,
         &offset_of,
-    )
-    .map_err(companion_policy::Refusal::reason)?;
-    Ok(Unattended {
-        helper,
-        username,
-        via: via.to_owned(),
-    })
+    ) {
+        let named = NamedCaller {
+            name: helper.name,
+            avatar: helper.avatar,
+            via: Via::of(via),
+        };
+        return Decision {
+            result: Err(refusal.reason()),
+            named: Some(named).filter(|named| !named.name.trim().is_empty()),
+        };
+    }
+    Decision {
+        result: Ok(Unattended {
+            helper,
+            username,
+            via: via.to_owned(),
+        }),
+        named: None,
+    }
 }
 
 /// The server's reason in a refusal, for the log.
@@ -323,8 +369,10 @@ pub async fn ask(
 
 /// The caller of a login that may get in without Allow, for the
 /// connection: asks the server when [`may_ask`] says so and decides with
-/// [`unattended_may_let_in`]. None keeps today's way.
-pub async fn unattended_caller(check: &CallerCheck) -> Option<Unattended> {
+/// [`unattended_decision`]. None when the server was not asked (today's
+/// way, and nothing of the relay session's one answer is used); else the
+/// decision, whose Err keeps the Allow prompt.
+pub async fn unattended_caller(check: &CallerCheck) -> Option<Decision> {
     let policy = super::companion::unattended_policy();
     let companion = may_vouch_here(
         super::is_companion_package(),
@@ -361,16 +409,16 @@ pub async fn unattended_caller(check: &CallerCheck) -> Option<Unattended> {
         caller::WAIT,
     )
     .await;
-    match unattended_may_let_in(&login, answer.as_ref(), &policy, hbb_common::get_time() / 1000) {
+    let decision = unattended_decision(&login, answer.as_ref(), &policy, hbb_common::get_time() / 1000);
+    match &decision.result {
         Ok(caller) => {
             log::info!("Unattended access: the server vouched for a caller ({}) and the rule allows it", caller.via);
-            Some(caller)
         }
         Err(reason) => {
             log::info!("Unattended access refused ({reason}); the caller needs Allow");
-            None
         }
     }
+    Some(decision)
 }
 
 /// What the home window says under Get help, as the state's
@@ -587,5 +635,93 @@ mod full_client_tests {
         assert!(!may_vouch_here(false, false, true, Vouched), "quick support has its own check");
         assert!(may_vouch_here(true, true, false, AsToday), "the Companion as before");
         assert!(!may_vouch_here(true, false, false, Vouched), "a Companion that isn't installed");
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+
+    const ME: &str = "123456789";
+    const RELAY: &str = "6f1c2a9e-relay";
+    const NOW: i64 = 1_794_819_600;
+
+    fn login() -> Login<'static> {
+        Login {
+            companion: true,
+            support_session: false,
+            relay_session: Some(RELAY),
+            secret: "q3Jx_9vT-2mYc8LwPz0aRk5NdE7uFhGsVbI4oA1eWnU",
+            https: true,
+            device_id: ME,
+        }
+    }
+
+    fn vouched() -> Answer {
+        Answer {
+            status: 200,
+            body: json!({"success": true, "vouched": true, "device_id": ME, "session": RELAY,
+                "helper": "Olga Operator", "helper_username": "olga", "via": "desktop",
+                "helper_avatar": "data:image/png;base64,AAAA"}),
+        }
+    }
+
+    fn policy(mode: &str, access: AccessPolicy) -> Policy {
+        Policy {
+            org: Some(OrgPolicy { mode: Some(mode.to_owned()), ..Default::default() }),
+            access: Some(Some(access)),
+        }
+    }
+
+    /// A refusal of the rule keeps the helper the server vouched for as a
+    /// name to show: never a let in, so the click stays needed.
+    #[test]
+    fn a_rule_refusal_keeps_the_vouched_name_and_lets_nobody_in() {
+        let on = AccessPolicy { unattended_enabled: true, ..Default::default() };
+        for (mode, access, why) in [
+            ("ask_always", on.clone(), "ask_always"),
+            ("attended", AccessPolicy::default(), "not_enabled"),
+        ] {
+            let decision = unattended_decision(&login(), Some(&vouched()), &policy(mode, access), NOW);
+            assert_eq!(decision.result, Err(why));
+            let named = decision.named.expect(why);
+            assert_eq!(named.name, "Olga Operator");
+            assert_eq!(named.avatar.as_deref(), Some("data:image/png;base64,AAAA"));
+            assert_eq!(named.via, Via::Desktop);
+        }
+    }
+
+    /// Every refusal of the server, and any answer that is not a vouch for
+    /// this connection, names nobody.
+    #[test]
+    fn a_refusal_of_the_server_names_nobody() {
+        let refused = |reason: &str| Answer {
+            status: 409,
+            body: json!({"success": false, "error": "not_vouched", "reason": reason,
+                "helper": "Olga Operator"}),
+        };
+        let policy = policy("ask_always", AccessPolicy::default());
+        for reason in ["session_not_open", "too_late", "already_used", "no_account", "wrong_secret", "no_secret"] {
+            let decision = unattended_decision(&login(), Some(&refused(reason)), &policy, NOW);
+            assert!(decision.result.is_err() && decision.named.is_none(), "{reason}");
+        }
+        let other_device = Answer { status: 200, body: json!({"success": true, "vouched": true,
+            "device_id": "987654321", "session": RELAY, "helper": "Olga Operator"}) };
+        for answer in [None, Some(&other_device)] {
+            let decision = unattended_decision(&login(), answer, &policy, NOW);
+            assert!(decision.result.is_err() && decision.named.is_none());
+        }
+        let not_asked = Login { companion: false, ..login() };
+        assert!(unattended_decision(&not_asked, Some(&vouched()), &policy, NOW).named.is_none());
+    }
+
+    /// A caller the rule lets in is vouched as before and needs no name.
+    #[test]
+    fn a_caller_the_rule_allows_gets_in_vouched_with_no_name_kept() {
+        let decision = unattended_decision(&login(), Some(&vouched()), &policy("unattended", AccessPolicy::default()), NOW);
+        let caller = decision.result.expect("let in");
+        assert_eq!(caller.helper.name, "Olga Operator");
+        assert_eq!(caller.via, "desktop");
+        assert!(decision.named.is_none());
     }
 }
