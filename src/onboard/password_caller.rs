@@ -135,11 +135,3 @@ pub async fn named_caller(check: &CallerCheck) -> Option<NamedCaller> {
     let device_id = Config::get_id();
     ask(&api, &access.token, &device_id, check, caller::WAIT).await
 }
-
-/// Whether this device has a token for an HTTPS API address, the only
-/// one the caller's name is asked at.
-pub fn api_is_https() -> bool {
-    crate::nd_chat::access()
-        .and_then(|access| Console::from_base(&access.api))
-        .map_or(false, |api| api.https)
-}
